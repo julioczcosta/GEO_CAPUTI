@@ -899,6 +899,85 @@ def _botao_gpkg(itens, gdf_alvo, area_imovel, sufixo, rotulo):
         mime="application/geopackage+sqlite3", use_container_width=True, key=f"dl_gpkg_{sufixo}")
 
 
+def _fmt_lista(itens):
+    itens = list(itens)
+    return itens[0] if len(itens) == 1 else ", ".join(itens[:-1]) + " e " + itens[-1]
+
+
+def _texto_prodes(hits, crs_proj, area_imovel):
+    """Parágrafo explicativo (para o laudo) quando o PRODES detecta desmatamento no imóvel."""
+    itens = [r for r in hits if r["nome"].startswith("PRODES") and r.get("dados") is not None
+             and "ano_desmat" in r["dados"]]
+    if not itens:
+        return None
+
+    def area(filtro):
+        sel = [{"dados": r["dados"][filtro(r["dados"])]} for r in itens]
+        return _area_uniao([s for s in sel if not s["dados"].empty], crs_proj)
+
+    total = area(lambda d: d["ano_desmat"].notna())
+    if total <= 0:
+        return None
+    anos = sorted({int(a) for r in itens for a in r["dados"]["ano_desmat"].dropna()})
+    biomas = sorted({str(b) for r in itens for b in r["dados"].get("bioma_prodes", pd.Series(dtype=str)).dropna()})
+    # Faixas abaixo de 0,1 ha são lascas de borda do recorte: não entram no texto.
+    a2021 = area(lambda d: d["ano_desmat"] == 2021)
+    a2022 = area(lambda d: d["ano_desmat"] >= 2022)
+    a2021 = a2021 if a2021 >= 0.1 else 0.0
+    a2022 = a2022 if a2022 >= 0.1 else 0.0
+    tem_residuo = any("Resíduo" in r["nome"] for r in itens)
+
+    pct = f" ({_fmt_ha(total / area_imovel * 100)}% da área do imóvel)" if area_imovel > 0 else ""
+    if len(anos) == 1:
+        anos_txt = f"no ano de {anos[0]}"
+    elif len(anos) <= 4:
+        anos_txt = f"nos anos de {_fmt_lista([str(a) for a in anos])}"
+    else:
+        anos_txt = f"em registros entre {anos[0]} e {anos[-1]}"
+    # "Amazônia Legal" é região (recorte do PRODES), não bioma.
+    locais = (["na Amazônia Legal"] if "Amazônia Legal" in biomas else [])
+    outros = [b for b in biomas if b != "Amazônia Legal"]
+    if outros:
+        locais.append(f"no bioma {_fmt_lista(outros)}" if len(outros) == 1
+                      else f"nos biomas {_fmt_lista(outros)}")
+    bioma_txt = f", {_fmt_lista(locais)}" if locais else ""
+    partes = [
+        f"O PRODES/INPE identificou {_fmt_ha(total)} ha de supressão de vegetação nativa no "
+        f"imóvel{pct}, {anos_txt}{bioma_txt}. Como o ano PRODES vai de agosto a julho, todos "
+        "esses registros são posteriores ao marco de 22/07/2008 do Código Florestal "
+        "(Lei 12.651/2012); essas áreas, portanto, não se enquadram como área rural consolidada, "
+        "podem estar sujeitas à recomposição da vegetação e costumam restringir o acesso ao "
+        "crédito rural e a comercialização da produção."
+    ]
+    if a2021 > 0 or a2022 > 0:
+        frase = "Do total, "
+        if a2022 > 0:
+            frase += (f"{_fmt_ha(a2022)} ha são de 2022 em diante, integralmente após o corte de "
+                      "31/12/2020 do Regulamento Europeu de Produtos Livres de Desmatamento (EUDR)")
+            if a2021 > 0:
+                frase += (f", e {_fmt_ha(a2021)} ha são de 2021, período que abrange agosto a "
+                          "dezembro de 2020 e pode estar parcialmente antes desse corte")
+        else:
+            frase += (f"{_fmt_ha(a2021)} ha são de 2021, período que abrange agosto de 2020 a julho "
+                      "de 2021 e pode estar parcialmente após o corte de 31/12/2020 do Regulamento "
+                      "Europeu de Produtos Livres de Desmatamento (EUDR)")
+        frase += ("; o ponto é relevante para soja, carne, café, cacau e madeira destinados à "
+                  "exportação, e a data exata pode ser confirmada pelos alertas DETER.")
+        partes.append(frase)
+    if tem_residuo:
+        partes.append("Parte das áreas foi mapeada como resíduo, isto é, supressão de anos "
+                      "anteriores identificada apenas posteriormente (em geral por cobertura de "
+                      "nuvens), de modo que o ano informado pode não corresponder ao do corte.")
+    if "Mata Atlântica" in biomas:
+        partes.append("No bioma Mata Atlântica, a supressão de vegetação nativa é ainda restrita "
+                      "pela Lei 11.428/2006.")
+    partes.append("Ressalta-se que o PRODES indica a supressão detectada por satélite, e não sua "
+                  "legalidade: a regularidade depende da existência de autorização de supressão de "
+                  "vegetação (ASV) e da situação da Reserva Legal, a ser verificada junto ao órgão "
+                  "ambiental competente.")
+    return " ".join(partes)
+
+
 def _bloco_matriculas(socio):
     feats = st.session_state.get('gdf_features')
     df_mat = _impedimentos_por_matricula(socio, feats)
@@ -967,6 +1046,11 @@ def _secao_socioambiental(socio, gdf_alvo, crs_proj, area_imovel):
         with st.container(border=True, height=470):
             ui.secao("Localização das sobreposições")
             _mapa(gdf_alvo, hits, key="imp_map")
+
+    texto = _texto_prodes(hits, crs_proj, area_imovel)
+    if texto:
+        st.markdown(f'<div style="font-size:14.5px;line-height:1.6;text-align:justify;'
+                    f'margin:6px 0 14px 0;">{texto}</div>', unsafe_allow_html=True)
 
     ui.secao("Detalhamento técnico")
     abas = st.tabs([f"🔴 {h['nome']}" for h in hits])
