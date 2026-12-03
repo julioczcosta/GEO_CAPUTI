@@ -111,6 +111,10 @@ COLUMN_ALIASES = {
     'USO': 'Uso',
     'AREA_HA': 'Área do Processo (ha)',
     'ULT_EVENTO': 'Último Evento',
+    'rotulo_enchente': 'Ocorrência',
+    'rotulo_movmassa': 'Ocorrência',
+    'imagem': 'Imagem de Origem',
+    'Resoluçã': 'Resolução da Imagem (m)',
     'nome': 'Nome',
     'tipo': 'Tipo',
     'classe': 'Classe',
@@ -139,6 +143,9 @@ WFS_COLUNAS = {
     "prodes": ['rotulo_desmat', 'ano_desmat', 'apos_2020', 'bioma_prodes', 'satellite'],
     "deter": ['rotulo_alerta', 'classname', 'data_alerta', 'areatotalkm', 'satellite'],
     "anm_processos": ['rotulo_anm', 'FASE', 'NOME', 'SUBS', 'USO', 'AREA_HA', 'ULT_EVENTO'],
+    "rs_inund_guaiba": ['rotulo_enchente'],
+    "rs_inund_sul": ['rotulo_enchente'],
+    "rs_mov_massa": ['rotulo_movmassa', 'imagem', 'Resoluçã'],
     "cnfp": ['rotulo_cnfp', 'tipo', 'classe', 'governo', 'orgao', 'categoria', 'nome'],
 }
 
@@ -176,6 +183,7 @@ CLASSES_DETER = {
 SFB_CNFP = ("https://mapas.florestal.gov.br/server/rest/services/Hosted/"
             "CNFP_v19_03_retificado_17072025/FeatureServer/9/query")
 _CMR = "https://cmr.funai.gov.br/geoserver/ows"
+_UFRGS = "https://services3.arcgis.com/txu3Aw836B0Ze9Ef/arcgis/rest/services"
 
 SERVICES_TO_CHECK = [
     # O geoserver antigo (siscom.ibama.gov.br/geoserver) saiu do ar em 2026; os embargos
@@ -213,7 +221,20 @@ SERVICES_TO_CHECK = [
     # ANM/SIGMINE: o geoserver da INDE só serve imagem (WMS); o ArcGIS da ANM tem o vetor.
     { "name": "Processos Minerários (ANM)", "tipo": "arcgis", "typename": "anm_processos", "color": "#5D4037", "timeout": 30,
       "base_url": "https://geo.anm.gov.br/arcgis/rest/services/SIGMINE/dados_anm/MapServer/0/query" },
+    # Enchentes de abril/maio de 2024 no RS (UFRGS, ArcGIS). Só consultadas para imóveis no RS.
+    { "name": "Inundação maio/2024 – Bacia do Guaíba (UFRGS)", "tipo": "arcgis", "typename": "rs_inund_guaiba",
+      "color": "#1E88E5", "timeout": 45, "cobertura": "RS",
+      "base_url": f"{_UFRGS}/area_diretamente_atingida_inundacao_maio_2024_RHGuaiba/FeatureServer/0/query" },
+    { "name": "Inundação maio/2024 – Zona Sul (UFRGS)", "tipo": "arcgis", "typename": "rs_inund_sul",
+      "color": "#0D47A1", "timeout": 45, "cobertura": "RS",
+      "base_url": f"{_UFRGS}/Mancha_Inundação_Zona_Sul_/FeatureServer/0/query" },
+    { "name": "Movimentos de massa maio/2024 (UFRGS)", "tipo": "arcgis", "typename": "rs_mov_massa",
+      "color": "#8D6E63", "timeout": 45, "cobertura": "RS",
+      "base_url": f"{_UFRGS}/Movimentos_de_Massa_(v_11)/FeatureServer/0/query" },
 ]
+
+# Recorte (lon/lat) das fontes que só cobrem um estado: fora dele nem são consultadas.
+COBERTURAS = {"RS": (-57.7, -33.8, -49.6, -27.0)}
 
 # Agrupamento do checklist (ordem de exibição). Mineração fica numa seção à parte:
 # processo minerário é direito de terceiro sobre o subsolo, não restrição ambiental.
@@ -229,12 +250,21 @@ GRUPOS = {
     "Fundiário": ["Assentamentos (INCRA)"],
     "Patrimônio cultural": ["Sítios Arq. (Pontos) IPHAN", "Sítios Arq. (Polígonos) IPHAN"],
     GRUPO_MINERACAO: ["Processos Minerários (ANM)"],
+    # Enchentes: histórico de risco (seção própria), não restrição legal.
+    "Enchentes RS 2024": ["Inundação maio/2024 – Bacia do Guaíba (UFRGS)",
+                          "Inundação maio/2024 – Zona Sul (UFRGS)",
+                          "Movimentos de massa maio/2024 (UFRGS)"],
 }
+GRUPO_ENCHENTES = "Enchentes RS 2024"
 _GRUPO_DE = {n: g for g, ns in GRUPOS.items() for n in ns}
 
 
 def _eh_mineracao(item):
     return _GRUPO_DE.get(item["nome"]) == GRUPO_MINERACAO
+
+
+def _eh_enchente(item):
+    return _GRUPO_DE.get(item["nome"]) == GRUPO_ENCHENTES
 
 # --- 2. FUNÇÕES AUXILIARES ---
 
@@ -399,6 +429,10 @@ def consultar_servico(srv, bbox):
         if srv["typename"] == "cnfp":   # o campo "nome" costuma ser só um número ("01")
             g["rotulo_cnfp"] = (g["categoria"].astype(str).str.strip().str.capitalize()
                                 + " · " + g["codigo"].astype(str).str.strip())
+        if srv["typename"] in ("rs_inund_guaiba", "rs_inund_sul"):
+            g["rotulo_enchente"] = "Área inundada (maio/2024)"
+        if srv["typename"] == "rs_mov_massa":
+            g["rotulo_movmassa"] = "Movimento de massa (maio/2024)"
         if srv["typename"] == "anm_processos":
             g["rotulo_anm"] = ("Processo " + g["DSProcesso"].astype(str).str.strip()
                                + " · " + g["SUBS"].astype(str).str.strip().str.capitalize())
@@ -467,7 +501,8 @@ def processar_camada(gdf_fonte, aoi_geom, aoi_crs_proj, colunas):
 # Colunas (por fonte) que identificam o impedimento, em ordem de preferência.
 _COLS_IDENT = ['nom_pessoa', 'nome_embargado', 'autuado', 'nome_uc', 'nomeuc', 'terrai_nome',
                'nome_aldeia', 'identificacao_bem', 'no_projeto', 'no_comunidade',
-               'rotulo_desmat', 'rotulo_alerta', 'rotulo_cnfp', 'rotulo_anm', 'num_auto_infracao', 'processo']
+               'rotulo_desmat', 'rotulo_alerta', 'rotulo_cnfp', 'rotulo_anm',
+               'rotulo_enchente', 'rotulo_movmassa', 'num_auto_infracao', 'processo']
 
 
 def _identificar(row):
@@ -577,13 +612,19 @@ def _verificar(gdf_4674, prog):
     crs_proj = calcular_epsg_utm(geom_uniao.centroid)
     b = gdf_4674.total_bounds
     bbox = f"{b[0]},{b[1]},{b[2]},{b[3]}"
+    def cobre(s):
+        c = COBERTURAS.get(s.get("cobertura"))
+        return c is None or not (b[2] < c[0] or b[0] > c[2] or b[3] < c[1] or b[1] > c[3])
+
+    servicos = [s for s in SERVICES_TO_CHECK if cobre(s)]
+    prog["feitos"] += len(SERVICES_TO_CHECK) - len(servicos)   # fora da cobertura: nem consulta
     por_nome = {}
     with ThreadPoolExecutor(max_workers=6) as ex:
-        futs = {ex.submit(_verificar_um, s, bbox, geom_uniao, crs_proj): s for s in SERVICES_TO_CHECK}
+        futs = {ex.submit(_verificar_um, s, bbox, geom_uniao, crs_proj): s for s in servicos}
         for f in as_completed(futs):
             por_nome[futs[f]["name"]] = f.result()
             prog["feitos"] += 1
-    return [por_nome[s["name"]] for s in SERVICES_TO_CHECK]
+    return [por_nome[s["name"]] for s in servicos]
 
 
 def _alvo():
@@ -639,8 +680,10 @@ def _resultados(job):
 
 
 def _separar(resultados):
-    return ([r for r in resultados if not _eh_mineracao(r)],
-            [r for r in resultados if _eh_mineracao(r)])
+    """(socioambientais, mineração, enchentes do RS)."""
+    return ([r for r in resultados if not _eh_mineracao(r) and not _eh_enchente(r)],
+            [r for r in resultados if _eh_mineracao(r)],
+            [r for r in resultados if _eh_enchente(r)])
 
 
 def _fmt_ha(v):
@@ -688,10 +731,11 @@ def aviso_geral():
         _aviso_rodando()
         return
     res = _resultados(job)
-    socio, mine = _separar(res)
+    socio, mine, ench = _separar(res)
     hits = [r for r in socio if r["status"]]
     falhas = [r for r in res if r.get("indisponivel")]
     n_min = sum(len(r["dados"]) for r in mine if r["status"])
+    ench_hits = [r for r in ench if r["status"]]
 
     if hits:
         tipo = "alerta"
@@ -705,6 +749,8 @@ def aviso_geral():
         txt = "✅ Nenhum impedimento socioambiental encontrado."
     if n_min:
         txt += f" ⛏️ {n_min} processo(s) minerário(s) sobre a área."
+    if ench_hits:
+        txt += " 🌊 Área atingida pelas enchentes de maio/2024."
     _faixa(tipo, txt + " Detalhes na aba <b>Impedimentos</b>.")
 
     if not job["avisado"]:
@@ -1095,6 +1141,53 @@ def _secao_mineracao(mine, gdf_alvo, crs_proj, area_imovel):
         _mapa(gdf_alvo, [item], key="imp_map_min", altura=360)
 
 
+def _dissolver(item, crs_proj):
+    """Mancha de inundação em um só polígono por fonte (a da Zona Sul vem em milhares de pedaços)."""
+    d = item["dados"]
+    geom = shapely.union_all(shapely.make_valid(d.geometry.values))
+    g = gpd.GeoDataFrame({"rotulo_enchente": [d["rotulo_enchente"].iloc[0]],
+                          "area_ha_sobreposta": [_area_uniao([item], crs_proj)]},
+                         geometry=[geom], crs=WFS_CRS)
+    return {**item, "dados": g}
+
+
+def _secao_enchentes(ench, gdf_alvo, crs_proj, area_imovel):
+    """Enchentes de abril/maio de 2024 no RS: só aparece para imóveis no estado."""
+    if not ench:
+        return
+    ui.secao("🌊 Enchentes RS 2024 (UFRGS)")
+    st.caption("Áreas inundadas e movimentos de massa (deslizamentos) mapeados pela UFRGS após o "
+               "desastre de abril/maio de 2024. A mancha de inundação cobre a bacia do Guaíba e a Zona "
+               "Sul (Lagoa dos Patos), não o estado inteiro, e pode incluir leitos de rios e lagoas. "
+               "É histórico de risco, não restrição legal, e pesa no seguro, no crédito e no valor da terra.")
+    falhas = [r for r in ench if r.get("indisponivel")]
+    if falhas:
+        st.warning("⚠️ Não responderam agora e **não foram verificadas**: "
+                   + ", ".join(f["nome"] for f in falhas) + ". Use “Verificar de novo” em instantes.")
+    hits = [r for r in ench if r["status"]]
+    if not hits:
+        if not falhas:
+            st.success("✅ Nenhuma área inundada ou movimento de massa mapeado sobre o imóvel.")
+        return
+
+    inund = [_dissolver(r, crs_proj) for r in hits if "rotulo_enchente" in r["dados"]]
+    massa = [r for r in hits if "rotulo_movmassa" in r["dados"]]
+    a_inund = _area_uniao(inund, crs_proj)
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Área inundada", f"{_fmt_ha(a_inund)} ha")
+    if area_imovel > 0:
+        c2.metric("% do imóvel", f"{_fmt_ha(a_inund / area_imovel * 100)}%")
+    if massa:
+        n = sum(len(r["dados"]) for r in massa)
+        c3.metric("Deslizamentos", f"{n} · {_fmt_ha(_area_uniao(massa, crs_proj))} ha")
+    else:
+        c3.metric("Deslizamentos", "0")
+
+    _mapa(gdf_alvo, inund + massa, key="imp_map_ench", altura=380)
+    _botao_gpkg(inund + massa, gdf_alvo, area_imovel, "enchentes_rs_2024",
+                "🗺️ Baixar áreas atingidas em vetor (GeoPackage)")
+
+
 def render_tab():
     st.markdown("### Análise de Impedimentos")
 
@@ -1112,7 +1205,7 @@ def render_tab():
     job["avisado"] = True   # quem está nesta aba já vê o resultado
 
     res = _resultados(job)
-    socio, mine = _separar(res)
+    socio, mine, ench = _separar(res)
     geom_uniao = gdf_alvo.unary_union
     crs_proj = calcular_epsg_utm(geom_uniao.centroid)
     area_imovel = gpd.GeoSeries([geom_uniao], crs=WFS_CRS).to_crs(crs_proj).area.iloc[0] / 1e4
@@ -1129,3 +1222,6 @@ def render_tab():
     _secao_socioambiental(socio, gdf_alvo, crs_proj, area_imovel)
     st.divider()
     _secao_mineracao(mine, gdf_alvo, crs_proj, area_imovel)
+    if ench:
+        st.divider()
+        _secao_enchentes(ench, gdf_alvo, crs_proj, area_imovel)
