@@ -871,6 +871,6 @@ def render_tab():
     # ----------------------------------------------------------
     if usou_metodo:
         st.divider()
-        ui.secao("📚 Referências")
+        ui.secao("Referências")
         for ref in ec.REFERENCIAS_ABNT:
             st.markdown(_ref_markdown(ref))
